@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type { Credentials } from "./clients.js"
 import { type Exchange, exchanges, occurrence, pair } from "./domain.js"
 import { Journal } from "./journal.js"
-import { cancel, submit } from "./orders.js"
+import { cancel, closed, submit } from "./orders.js"
 import { type PlanOptions, prepare } from "./plan.js"
 
 function credentials(exchange: Exchange): Credentials {
@@ -23,10 +23,16 @@ function credentials(exchange: Exchange): Credentials {
   }
 }
 
-function journal() {
-  return new Journal(join(homedir(), ".multi-exchange-session-overlap-cli"))
+interface LocalTest {
+  directory: string
+  baseUrl: string
+  auth: Credentials
 }
-export async function place(options: PlanOptions) {
+
+function journal(test?: LocalTest) {
+  return new Journal(test?.directory ?? join(homedir(), ".multi-exchange-session-overlap-cli"))
+}
+export async function place(options: PlanOptions, test?: LocalTest) {
   const exchange = options.exchange
   if (options.fixture || !exchange || options.now !== undefined)
     throw new Error("Live orders require an explicit exchange and current public data")
@@ -34,16 +40,16 @@ export async function place(options: PlanOptions) {
     throw new Error("Specify the exact Hyperliquid spot pair, e.g. UBTC/USDC")
   const now = Date.now()
   if (occurrence(options.window, now).start > now) throw new Error("Outside selected window")
-  const auth = credentials(exchange)
-  const plan = await prepare({ ...options, now }, auth.account)
-  const db = journal()
+  const auth = test?.auth ?? credentials(exchange)
+  const plan = await prepare({ ...options, now }, auth.account, test?.baseUrl)
+  const db = journal(test)
   try {
     if (Date.now() >= plan.end) throw new Error("Window closed")
     const id = db.reserve(exchange, plan.instrument, plan.notionalUsd)
     try {
       const sent = Date.now()
       if (sent < plan.start || sent >= plan.end) throw new Error("Window closed")
-      const orderId = await submit(plan.request, auth)
+      const orderId = await submit(plan.request, auth, test?.baseUrl)
       db.record(id, exchange, plan.instrument, orderId, auth)
       return {
         dryRun: false,
@@ -62,17 +68,30 @@ export async function place(options: PlanOptions) {
   }
 }
 
-export async function cancelOwned(id: string, exchange: Exchange, live: boolean) {
-  const auth = credentials(exchange)
-  const db = journal()
+export async function cancelOwned(id: string, exchange: Exchange, live: boolean, test?: LocalTest) {
+  const auth = test?.auth ?? credentials(exchange)
+  const db = journal(test)
   try {
     const { orderId, instrument } = db.owned(id, exchange, auth)
+    let accepted = false
     if (live) {
-      const accepted = await cancel(exchange, instrument, orderId, auth).catch(() => false)
-      if (!accepted) throw new Error("Cancel unconfirmed. Receipt retained.")
-      db.cancelled(id)
+      accepted = await cancel(exchange, instrument, orderId, auth, test?.baseUrl).catch(() => false)
+      if (!(await closed(exchange, instrument, orderId, auth, test?.baseUrl).catch(() => false)))
+        throw new Error(
+          "Final order status unconfirmed. Receipt retained. Check venue and retry cancel-owned.",
+        )
+      db.closed(id)
     }
-    return { dryRun: !live, id, exchange, orderId, instrument, action: "cancel" }
+    return {
+      dryRun: !live,
+      id,
+      exchange,
+      orderId,
+      instrument,
+      action: "cancel",
+      cancelAcknowledged: accepted,
+      closed: live,
+    }
   } finally {
     db.close()
   }

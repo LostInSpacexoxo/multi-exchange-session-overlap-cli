@@ -7,7 +7,7 @@ import test from "node:test"
 import { exchanges, schedulePlan } from "../dist/index.js"
 import { Journal } from "../dist/journal.js"
 import { limit } from "../dist/plan.js"
-import { credentials } from "./server.mjs"
+import { credentials, server } from "./server.mjs"
 
 const options = {
   symbol: "BTC/USDT",
@@ -87,7 +87,7 @@ test("receipt binds exact credentials, order and venue, rejects tampering and re
   assert.throws(() => db.owned(id, "kucoin", auth))
   other.exec("UPDATE orders SET orderId='123'")
   other.close()
-  db.cancelled(id)
+  db.closed(id)
   assert.throws(() => db.owned(id, "kucoin", auth))
   db.close()
 })
@@ -97,7 +97,7 @@ test("rolling hour spans UTC midnight, daily budget resets and cancellations ret
   const add = (usd, h) => {
     const id = db.reserve("binance", "BTC/USDT", usd, options.now + h * hour)
     db.record(id, "binance", "BTC/USDT", "123", credentials("binance"))
-    db.cancelled(id)
+    db.closed(id)
   }
   for (const h of [22, 23.5]) {
     add(100, h)
@@ -115,4 +115,59 @@ test("rolling hour spans UTC midnight, daily budget resets and cancellations ret
   add(50, 25.5)
   assert.throws(() => add(1, 27))
   db.close()
+})
+
+import { cancelOwned, place } from "../dist/live.js"
+
+test("live orchestration reserves before sending and checks ownership and terminal status", async (t) => {
+  t.mock.method(Date, "now", () => options.now + 14 * 3600000)
+  const directory = file(t)
+  let status = "NEW",
+    submissions = 0,
+    reserved = false
+  const { calls, baseUrl } = await server(t, (r) => {
+    if (r.path === "/api/v3/exchangeInfo")
+      return {
+        symbols: [
+          {
+            filters: [
+              { filterType: "PRICE_FILTER", tickSize: "0.01" },
+              { filterType: "LOT_SIZE", stepSize: "0.00001", minQty: "0.00001" },
+            ],
+          },
+        ],
+      }
+    if (r.path === "/api/v3/ticker/bookTicker") return { bidPrice: "100", askPrice: "101" }
+    if (r.path === "/api/v3/order") {
+      if (r.method === "POST") {
+        const check = new DatabaseSync(join(directory, "orders.sqlite"))
+        reserved = check.prepare("SELECT count(*) AS n FROM orders WHERE state='pending'").get().n > 0
+        check.close()
+        if (++submissions > 1) return undefined
+      }
+      return { orderId: 123, status: r.method === "DELETE" ? "CANCELED" : status }
+    }
+  })
+  const local = { directory, baseUrl, auth: credentials("binance") }
+  const opts = { ...options, exchange: "binance", now: undefined, fixture: false, notionalUsd: 50 }
+  await assert.rejects(place({ ...opts, window: "asia" }, local), /Outside/)
+  assert.equal(calls.length, 0)
+  const { id } = await place(opts, local)
+  assert.equal(reserved, true)
+  const count = calls.length
+  assert.equal((await cancelOwned(id, "binance", false, local)).dryRun, true)
+  await assert.rejects(cancelOwned("123", "binance", true, local), /matching/)
+  await assert.rejects(
+    cancelOwned(id, "binance", true, { ...local, auth: credentials("binance") }),
+    /matching/,
+  )
+  assert.equal(calls.length, count)
+  await assert.rejects(cancelOwned(id, "binance", true, local), /retained/)
+  await assert.rejects(place(opts, local), /Reservation retained/)
+  await assert.rejects(place(opts, local), /Reservation retained/)
+  await assert.rejects(place(opts, local), /Risk cap/)
+  assert.equal(submissions, 3)
+  status = "FILLED"
+  assert.equal((await cancelOwned(id, "binance", true, local)).closed, true)
+  await assert.rejects(cancelOwned(id, "binance", true, local), /matching/)
 })

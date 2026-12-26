@@ -1,15 +1,20 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { exchanges, pair } from "../dist/domain.js"
-import { cancel, order, submit } from "../dist/orders.js"
+import { cancel, closed, order, submit } from "../dist/orders.js"
 import { credentials, meta, server } from "./server.mjs"
 
 const id = "1234"
 const responses = {
+  "/0/private/QueryOrders": { error: [], result: { [id]: { status: "closed" } } },
+  "/api/v3/brokerage/orders/historical/1234": { order: { order_id: id, status: "CANCELLED" } },
+  "/v1/order/orders/1234": { status: "ok", data: { id: +id, state: "canceled" } },
+  "/v5/order/history": { retCode: 0, result: { list: [{ orderId: id, orderStatus: "Cancelled" }] } },
+  "/api/v2/spot/trade/orderInfo": { code: "00000", data: [{ orderId: id, status: "filled" }] },
   "/spot/orders": { id },
   "/spot/orders/1234": { id, status: "cancelled" },
   "/api/v1/hf/orders": { code: "200000", data: { orderId: id } },
-  "/api/v1/hf/orders/1234": { code: "200000", data: { orderId: id } },
+  "/api/v1/hf/orders/1234": { code: "200000", data: { orderId: id, id, active: false } },
   "/api/v3/brokerage/orders": { success: true, success_response: { order_id: id } },
   "/api/v3/brokerage/orders/batch_cancel": { results: [{ success: true, order_id: id }] },
   "/0/private/AddOrder": { error: [], result: { txid: [id] } },
@@ -19,13 +24,19 @@ const responses = {
   "/api/v3/order": { orderId: +id, status: "CANCELED" },
   "/v5/order/create": { retCode: 0, result: { orderId: id } },
   "/v5/order/cancel": { retCode: 0, result: { orderId: id } },
-  "/api/v5/trade/order": { code: "0", msg: "", data: [{ sCode: "0", ordId: id }] },
-  "/api/v5/trade/cancel-order": { code: "0", msg: "", data: [{ sCode: "0", ordId: id }] },
+  "/api/v5/trade/order": { code: "0", msg: "", data: [{ sCode: "0", ordId: id, state: "canceled" }] },
+  "/api/v5/trade/cancel-order": { code: "0", msg: "", data: [{ sCode: "0", ordId: id, state: "canceled" }] },
   "/api/v2/spot/trade/place-order": { code: "00000", data: { orderId: id } },
   "/api/v2/spot/trade/cancel-order": { code: "00000", data: { orderId: id } },
 }
 function respond({ path, body }) {
-  if (path === "/info") return { ...meta, userRole: { role: "user" }, maxBuilderFee: 100 }[body.type]
+  if (path === "/info")
+    return {
+      ...meta,
+      orderStatus: { status: "order", order: { status: "canceled", order: { oid: +id } } },
+      userRole: { role: "user" },
+      maxBuilderFee: 100,
+    }[body.type]
   if (path === "/exchange") {
     const type = body.action.type
     return {
@@ -55,6 +66,7 @@ for (const name of exchanges)
         id,
       )
       assert.equal(await cancel(name, instrument, id, auth, baseUrl), true)
+      assert.equal(await closed(name, instrument, id, auth, baseUrl), true)
     } catch (e) {
       assert.fail([name, e.message ?? "SDK error", calls.map((c) => c.path)].join(" "))
     }

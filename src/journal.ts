@@ -21,7 +21,7 @@ PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS orders (
  id TEXT PRIMARY KEY, created INTEGER NOT NULL, cents INTEGER NOT NULL CHECK(cents BETWEEN 1 AND 10000),
  exchange TEXT NOT NULL, instrument TEXT NOT NULL, orderId TEXT, proof TEXT,
- state TEXT NOT NULL CHECK(state IN ('pending','open','cancelled'))
+ state TEXT NOT NULL CHECK(state IN ('pending','open','closed'))
 ) STRICT;`)
   }
   reserve(exchange: Exchange, instrument: string, usd: number, now = Date.now()) {
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS orders (
     try {
       const usage = this.db
         .prepare(`SELECT
- count(*) FILTER(WHERE state!='cancelled') AS outstanding,
+ count(*) FILTER(WHERE state!='closed') AS outstanding,
  coalesce(sum(cents) FILTER(WHERE created>?),0) AS hourly,
  coalesce(sum(cents) FILTER(WHERE created>=?),0) AS daily
  FROM orders`)
@@ -75,8 +75,8 @@ CREATE TABLE IF NOT EXISTS orders (
       throw new Error("No matching owned order")
     return { instrument: row.instrument, orderId: row.orderId }
   }
-  cancelled(id: string) {
-    this.db.prepare("UPDATE orders SET state='cancelled' WHERE id=? AND state='open'").run(id)
+  closed(id: string) {
+    this.db.prepare("UPDATE orders SET state='closed' WHERE id=? AND state='open'").run(id)
   }
   close() {
     this.db.close()

@@ -230,3 +230,83 @@ export async function cancel(
     }
   }
 }
+
+// A cancellation acknowledgement may arrive before the matching engine acts.
+// Only an authoritative final state on this exact order frees an outstanding slot.
+export async function closed(
+  exchange: Exchange,
+  instrument: string,
+  orderId: string,
+  auth: Credentials,
+  baseUrl?: string,
+) {
+  receipt(orderId)
+  const sdk = clients(auth, baseUrl),
+    symbol = instrument.replace("/", ""),
+    instId = instrument.replace("/", "-")
+  switch (exchange) {
+    case "gateio": {
+      const r = await sdk
+        .gateio()
+        .getSpotOrder({ order_id: orderId, currency_pair: instrument.replace("/", "_") })
+      return r.id === orderId && ["closed", "cancelled"].includes(r.status ?? "")
+    }
+    case "kucoin": {
+      const r = await sdk.kucoin().getHFOrderDetailsByOrderId({ orderId, symbol: instId })
+      return r.code === "200000" && r.data.id === orderId && r.data.active === false
+    }
+    case "coinbase": {
+      const { order: r } = await sdk.coinbase().getOrder({ order_id: orderId })
+      return r.order_id === orderId && ["FILLED", "CANCELLED", "EXPIRED", "FAILED"].includes(r.status)
+    }
+    case "hyperliquid": {
+      const r = await sdk.hyperliquid().getOrderStatus({ oid: orderId })
+      return (
+        r.status === "order" &&
+        String(r.order.order.oid) === orderId &&
+        ["filled", "canceled", "rejected"].includes(r.order.status)
+      )
+    }
+    case "kraken": {
+      const r = await sdk.kraken().getOrders({ txid: orderId })
+      return !r.error.length && ["closed", "canceled", "expired"].includes(r.result[orderId].status)
+    }
+    case "htx": {
+      const r = await sdk.htx().getOrder({ orderId })
+      return (
+        r.status === "ok" &&
+        String(r.data.id) === orderId &&
+        ["filled", "partial-canceled", "canceled"].includes(r.data.state)
+      )
+    }
+    case "binance": {
+      const r = await sdk.binance().getOrder({ symbol, orderId })
+      return (
+        String(r.orderId) === orderId &&
+        ["FILLED", "CANCELED", "EXPIRED", "REJECTED", "EXPIRED_IN_MATCH"].includes(r.status)
+      )
+    }
+    case "bybit": {
+      const r = await sdk.bybit().getHistoricOrders({ category: "spot", symbol, orderId })
+      return (
+        r.retCode === 0 &&
+        r.result.list.some(
+          (x) =>
+            x.orderId === orderId &&
+            ["Cancelled", "Filled", "PartiallyFilledCanceled", "Rejected"].includes(x.orderStatus),
+        )
+      )
+    }
+    case "okx": {
+      const [r] = await sdk.okx().getOrderDetails({ instId, ordId: orderId })
+      return r.ordId === orderId && ["filled", "canceled", "mmp_canceled"].includes(r.state)
+    }
+    case "bitget": {
+      const r = await sdk.bitget().getSpotOrder({ orderId })
+      return (
+        r.code === "00000" &&
+        r.data.some((x) => x.orderId === orderId && ["filled", "cancelled", "canceled"].includes(x.status))
+      )
+    }
+  }
+}

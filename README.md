@@ -82,7 +82,7 @@ Use the **local** `id` from the receipt to preview cancellation with the origina
 npx multi-exchange-session-overlap-cli cancel-owned --exchange binance --id "$RECEIPT_ID"
 ```
 
-Add both live flags to send the cancellation. A receipt is bound to the credentials, instrument, exchange and venue order ID. The journal stores a keyed proof and no credentials. Unconfirmed submissions retain pending capacity and cannot be cancelled by guessing an exchange ID. Reconcile uncertain outcomes directly with the venue before retrying. The CLI does not monitor fills in the background.
+Add both live flags to send the cancellation. A receipt is bound to the credentials, instrument, exchange and venue order ID. The journal stores a keyed proof and no credentials. Unconfirmed submissions retain pending capacity and cannot be cancelled by guessing an exchange ID. Reconcile uncertain outcomes directly with the venue before retrying. After a live cancellation attempt, the CLI checks final order status through the SDK. Filled or cancelled orders release their slot only after this check. If status is still pending, check the venue and repeat the command. The CLI does not monitor fills in the background.
 
 ## Typed ESM and MCP
 
