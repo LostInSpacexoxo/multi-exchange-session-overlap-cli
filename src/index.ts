@@ -1,3 +1,5 @@
 export type { Candle, Exchange, Interval, Metric, Quote, Window } from "./domain.js"
 export { analyze, exchanges, intervals, occurrence, sessions, windows } from "./domain.js"
+export type { Order, Side } from "./orders.js"
+export { type PlanOptions, schedulePlan } from "./plan.js"
 export { type ScanOptions, scan } from "./scan.js"
